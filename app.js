@@ -1,4 +1,4 @@
-import {googleBridge} from './pages-bridge.js?v=20261201-csvloc';
+import {googleBridge} from './pages-bridge.js?v=20261201-r2';
 import {createCamera} from './camera.js';
 import {extractItemCode} from './ocr-code.js';
 import {inventoryCsv,csvName} from './csv.js';
@@ -27,6 +27,10 @@ $('demo').hidden = Boolean(googleHost || pagesHost);
 $('pages-connect').hidden = !pagesHost;
 let manualText = '';
 let csvFilename = '';
+let archiveId = '';
+let locationEdit;
+let lastLocationChange = '';
+const locationChoices = ['メンズ','レディース','ストック','天井ＤＰ','アクセ','帽子','自由入力'];
 let feedback = {};
 let navigation = 0;
 let needsReconnect = false;
@@ -180,6 +184,7 @@ function clearPreparedCsv() {
   if (csvUrl) URL.revokeObjectURL(csvUrl);
   csvUrl = undefined;
   csvFilename = '';
+  archiveId = '';
   if ($('csv-ready')) $('csv-ready').hidden = true;
 }
 
@@ -230,7 +235,34 @@ function insertResults(cards,prefix,keys) {
 function matchingLocations() {
   const query = search.trim().toLowerCase();
   return state.locations.filter(([code,location]) =>
-    normal(code).includes(normal(query)) || String(location || '').toLowerCase().includes(query));
+    code === lastLocationChange || normal(code).includes(normal(query)) || String(location || '').toLowerCase().includes(query));
+}
+
+function locationEditor(code) {
+  if (locationEdit?.code !== code) return action('ロケーション変更','start-location',code);
+  const edit = locationEdit;
+  const options = locationChoices.map(value => '<option'+(edit.choice === value ? ' selected' : '')+'>'+value+'</option>');
+  return '<form id="location-change-form"><label for="location-choice">変更先</label><select id="location-choice">'+
+    options.join('')+'</select>'+(edit.choice === '自由入力'
+      ? '<label for="location-free">ロケーション番号</label><input id="location-free" maxlength="120" value="'+escapeHtml(edit.text)+'" required>' : '')+
+    '<div class="actions"><button>変更を保存</button>'+action('キャンセル','cancel-location')+'</div></form>';
+}
+
+function paymentBox(order) {
+  if (!order.notice) return '';
+  if (!order.cod) return '<p class="comment">決済注意事項<br>'+escapeHtml(order.notice)+'</p>';
+  const total = order.notice.match(/代金引換額[：:]\s*([0-9,]+円)/)?.[1];
+  return '<div class="comment"><strong>代金引換で発送してください</strong>'+
+    (total ? '<strong class="cod-total">'+escapeHtml(total)+'</strong>' : '<p class="operation-error">代金引換額：未入力</p>')+
+    '<p>必ずコレクト伝票を使用してください</p></div>';
+}
+
+function prepareDownload(result,id = '') {
+  clearPreparedCsv();
+  const bytes = result.base64 ? Uint8Array.from(atob(result.base64), char => char.charCodeAt(0)) : inventoryCsv(result.codes);
+  csvUrl = URL.createObjectURL(new Blob([bytes],{type:'text/csv;charset=Shift_JIS'}));
+  csvFilename = result.filename || csvName();
+  archiveId = id;
 }
 
 function render() {
@@ -251,10 +283,11 @@ function render() {
     screen.innerHTML = (route === 'manual' ? panel('<form id="add-form"><label for="product-code">品番（1行につき1品番）</label>'+
       '<textarea id="product-code" name="code" rows="5" required autocapitalize="none" spellcheck="false">'+escapeHtml(manualText)+'</textarea>'+
       '<p id="product-count">'+lines(manualText).length+'件</p><button>リストに一括追加</button>'+slot('manual-add')+'</form>') : '')+
-      panel('<h2>在庫変更リスト</h2><div class="actions">'+action('全選択','all')+action('選択解除','none')+
-      action('選択分のCSV','csv','','')+'</div>'+slot('csv')+
+      panel('<h2>在庫変更リスト（'+state.queue.length+'件）</h2><div class="actions">'+action('全選択','all')+action('選択解除','none')+
+       '<button data-act="csv">選択分のCSV<span id="csv-count">（'+selected.size+'件）</span></button>'+
+      action('選択分を削除','remove-selected')+'</div>' +slot('csv')+
       '<p id="csv-ready" '+(csvUrl ? '' : 'hidden')+'><a class="button" id="csv-download" href="'+escapeHtml(csvUrl || '')+
-      '" download="'+escapeHtml(csvFilename)+'">CSVをダウンロード</a></p><p class="muted">CSVはfutureshop管理画面で手動アップロードします。出力後も品番は一覧に残ります。</p>'+
+      '" download="'+escapeHtml(csvFilename)+'">CSVをダウンロード</a></p><p class="muted">CSVはfutureshop管理画面で手動アップロードします。生成後は対象品番を一覧から削除します。処理履歴から再ダウンロードできます。</p>'+
       (state.queue.length ? state.queue.map(row => '<div class="row-between"><label class="inline">'+
         '<input type="checkbox" data-select="'+escapeHtml(row[0])+'" '+(selected.has(row[0]) ? 'checked' : '')+'>'+
         '<code>'+escapeHtml(row[1])+'</code> '+escapeHtml(row[2])+'</label>'+
@@ -266,7 +299,7 @@ function render() {
   if (route === 'locations') {
     const matches = matchingLocations();
     const cards = matches.map(([code,location]) => panel('<h2>'+escapeHtml(code)+'</h2>'+
-      detail('ロケーション番号',location)+action('削除','delete-location',code,'secondary')+slot('loc:'+code)));
+      detail('ロケーション番号',location)+action('削除','delete-location',code,'secondary')+locationEditor(code)+slot('loc:'+code)));
     insertResults(cards,'loc:',matches.map(row => row[0]));
     screen.innerHTML = panel('<form id="location-search"><label for="search-code">品番・ロケーション番号で検索</label>'+
       '<div class="actions"><input id="search-code" name="query" value="'+escapeHtml(search)+'"><button>検索</button></div>'+slot('search')+'</form>')+
@@ -279,12 +312,11 @@ function render() {
         '<p>商品番号 <a href="https://www.flamingo-online.jp/p/search?keyword='+encodeURIComponent(item.code)+
         '" target="_blank" rel="noopener noreferrer">'+escapeHtml(item.code)+'</a></p>'+
         detail('ロケーション番号',item.location)+
-        (item.notice ? '<p class="comment">決済注意事項<br>'+escapeHtml(item.notice)+'</p>' : '')+
         (item.comment ? '<p class="comment">ECコメント<br>'+escapeHtml(item.comment)+'</p>' : '')+'</div>').join('');
       return panel('<div class="row-between"><h2>受注コード '+escapeHtml(order.id)+'</h2>'+statusTag(order.status)+'</div>'+
         '<dl>'+detail('注文者名',[header.surname,header.given].filter(Boolean).join(' '))+
-        detail('郵便番号',header.postal)+detail('住所',header.region)+detail('決済方法',header.payment)+
-        detail('連絡日',header.date)+detail('お届け希望日',header.desiredDate)+detail('お届け希望時間',header.desiredTime)+'</dl>'+items+
+        detail('郵便番号',header.postal)+detail('住所',header.region)+detail('決済方法',order.payment || header.payment)+
+        detail('連絡日',header.date)+detail('お届け希望日',header.desiredDate)+detail('お届け希望時間',header.desiredTime)+'</dl>'+paymentBox(order)+items+
         '<button type="button" data-act="ship" data-id="'+escapeHtml(order.id)+'" '+(order.status !== '発送可能' ? 'disabled' : '')+'>発送完了</button>'+
         slot('ship:'+order.id));
     });
@@ -296,12 +328,15 @@ function render() {
     const type = row => row[2] === '在庫更新' ? '在庫変更CSV出力' : row[2];
     const rows = state.history.filter(row => !filter || type(row) === filter);
     screen.innerHTML = '<nav class="actions" aria-label="履歴の種類">'+
-      ['', '在庫変更CSV出力','発送完了','ロケーション削除'].map(value =>
+      ['', '在庫変更CSV出力','発送完了','発送取消','ロケーション削除','ロケーション変更'].map(value =>
         '<button type="button" data-act="filter" data-id="'+value+'" aria-pressed="'+(value === filter)+'">'+(value || 'すべて')+'</button>').join('')+
       '</nav>'+(rows.length ? rows.map(row => panel('<h2>'+escapeHtml(type(row))+'</h2>'+
         detail('処理日時',fmt(row[0]))+detail('件数',row[5])+
         '<p class="result">'+escapeHtml(String(row[4]).split(/,\s*/).join('\n'))+'</p>'+
-        '<p class="operation-result '+(row[7] ? 'operation-error' : '')+'">'+escapeHtml(row.slice(6,10).filter(Boolean).join('\n'))+'</p>')).join('') :
+        '<p class="operation-result '+(row[7] ? 'operation-error' : '')+'">'+escapeHtml(row.slice(6,10).filter(Boolean).join('\n'))+'</p>'+
+        (row[10] ? action('CSVを再ダウンロード','download-csv',row[10])+slot('download:'+row[10])+
+          (archiveId === row[10] && csvUrl ? '<p><a class="button" href="'+escapeHtml(csvUrl)+'" download="'+
+            escapeHtml(csvFilename)+'">CSVをダウンロード</a></p>' : '') : '') )).join('') :
       panel('<p>処理履歴はありません。</p>'));
   }
 }
@@ -337,6 +372,8 @@ function applyRefresh(data,quiet) {
     camera.stop();
     selected.clear();
     manualText = '';
+    lastLocationChange = '';
+    locationEdit = undefined;
     search = '';
     feedback = {};
     clearPreparedCsv();
@@ -368,11 +405,11 @@ async function run(command,input,after,key) {
     if (state?.store.id !== expectedStore) throw Error('所属店舗が変更されました。もう一度選び直してください。');
     const result = await call(command,{...input,expectedStore});
     if (after) after(result);
-    refreshAfter = command !== 'csv' || Boolean(result.deletion);
+    refreshAfter = command !== 'downloadCsv';
     if (navigation === current) {
       setFeedback(key,result.message || ('CSVを生成しました。ダウンロードをタップして保存してください。'+(result.deletion ? '\nロケーション：'+result.deletion : '')),Boolean(result.failed?.length));
       render();
-    } else if (command === 'csv') clearPreparedCsv();
+    } else if (command === 'csv' || command === 'downloadCsv') clearPreparedCsv();
   } catch (error) {
     const auth = pagesHost && reconnectable(error);
     if (auth) needsReconnect = true;
@@ -406,6 +443,7 @@ $('save-scan').onclick = () => {
 };
 
 document.addEventListener('input',event => {
+  if (event.target.id === 'location-free' && locationEdit) { locationEdit.text = event.target.value; return; }
   if (event.target.id === 'search-code') { search = event.target.value; return; }
   if (event.target.id !== 'product-code') return;
   manualText = event.target.value;
@@ -413,9 +451,20 @@ document.addEventListener('input',event => {
 });
 document.addEventListener('submit', event => {
   const form = event.target;
-  if (!['add-form','location-search'].includes(form.id)) return;
+  if (!['add-form','location-search','location-change-form'].includes(form.id)) return;
   event.preventDefault();
   if (busy) return;
+  if (form.id === 'location-change-form' && locationEdit) {
+    const edit = locationEdit;
+    const value = edit.choice === '自由入力' ? edit.text : edit.choice;
+    run('changeLocation',{code:edit.code,value,previous:edit.previous},result => {
+      const row = state.locations.find(item => item[0] === edit.code);
+      if (row) row[1] = result.location;
+      lastLocationChange = edit.code;
+      locationEdit = undefined;
+    },'loc:'+edit.code);
+    return;
+  }
   const data = Object.fromEntries(new FormData(form));
   if (form.id === 'add-form') {
     const codes = lines(data.code);
@@ -428,16 +477,19 @@ document.addEventListener('submit', event => {
   }
   if (form.id === 'location-search') {
     search = data.query;
+    lastLocationChange = '';
     render();
     refresh().catch(error => setFeedback('search',error.message,true,pagesHost && reconnectable(error)));
   }
 });
 document.addEventListener('change',event => {
   const node = event.target;
+  if (node.id === 'location-choice' && locationEdit) { locationEdit.choice = node.value; render(); return; }
   if (node.dataset.select) {
     const row = state.queue.find(item => item[0] === node.dataset.select);
     if (node.checked && row) selected.set(row[0],row[5]);
     else selected.delete(node.dataset.select);
+    $('csv-count').textContent = '（'+selected.size+'件）';
   }
 });
 document.addEventListener('click',event => {
@@ -468,14 +520,26 @@ document.addEventListener('click',event => {
   if (act === 'remove' && row && confirm(row[1]+' を取り消しますか？')) run('remove',{id,version:row[5]},null,'queue:'+id);
   if (act === 'ship' && confirm(id+' を自店舗の発送完了として記録しますか？')) run('ship',{order:id},null,'ship:'+id);
   if (act === 'delete-location' && confirm(id+' のロケーションを例外対応として削除しますか？')) run('deleteLocation',{code:id},null,'loc:'+id);
-  if (act === 'csv') {
+  if (act === 'start-location') {
+    const previous = state.locations.find(item => item[0] === id)?.[1] || '';
+    const choice = locationChoices.slice(0,-1).includes(previous) ? previous : '自由入力';
+    locationEdit = {code:id,previous,choice,text:previous};
+    render();
+  }
+  if (act === 'cancel-location') { locationEdit = undefined; render(); }
+  if (act === 'download-csv') {
+    run('downloadCsv',{id},result => prepareDownload(result,id),'download:'+id);
+  }
+  if (act === 'csv' || act === 'remove-selected') {
     const items = Array.from(selected,([id,version]) => ({id,version}));
     if (!items.length) { setFeedback('csv','対象品番を選択してください',true); return; }
-    clearPreparedCsv();
-    run('csv',{items},result => {
-      const bytes = result.base64 ? Uint8Array.from(atob(result.base64), char => char.charCodeAt(0)) : inventoryCsv(result.codes);
-      csvUrl = URL.createObjectURL(new Blob([bytes],{type:'text/csv;charset=Shift_JIS'}));
-      csvFilename = result.filename || csvName();
+    if (act === 'remove-selected' && !confirm(items.length+'件を在庫変更リストから削除しますか？')) return;
+    if (act === 'csv') clearPreparedCsv();
+    run(act === 'csv' ? 'csv' : 'removeSelected',{items},result => {
+      if (act === 'csv') prepareDownload(result);
+      const removed = new Set(items.map(item => item.id));
+      state.queue = state.queue.filter(row => !removed.has(row[0]));
+      for (const {id} of items) selected.delete(id);
     },'csv');
   }
 });
@@ -483,6 +547,8 @@ document.addEventListener('click',event => {
 function navigate() {
   const key = location.hash.slice(1);
   navigation++;
+  lastLocationChange = '';
+  locationEdit = undefined;
   feedback = {};
   $('scan-add-status').replaceChildren();
   message('');
