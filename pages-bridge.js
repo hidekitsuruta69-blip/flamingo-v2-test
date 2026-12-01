@@ -61,9 +61,15 @@ export function googleBridge() {
         const timer = setTimeout(() => {
           current.pending.delete(id);
           reject(Error('応答がありません。通信状況と処理履歴を確認してください'));
-        },30000);
+        },command === 'get' ? 10000 : 30000);
         current.pending.set(id,{resolve,reject,timer});
-        current.peer.postMessage({protocol,type:'request',nonce:current.nonce,id,command,input},current.origin);
+        try {
+          current.peer.postMessage({protocol,type:'request',nonce:current.nonce,id,command,input},current.origin);
+        } catch (error) {
+          clearTimeout(timer);
+          current.pending.delete(id);
+          reject(error);
+        }
       });
     },
     close,

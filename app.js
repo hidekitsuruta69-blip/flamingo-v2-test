@@ -1,4 +1,4 @@
-import {googleBridge} from './pages-bridge.js';
+import {googleBridge} from './pages-bridge.js?v=20261201-csvloc';
 import {createCamera} from './camera.js';
 import {extractItemCode} from './ocr-code.js';
 import {inventoryCsv,csvName} from './csv.js';
@@ -19,7 +19,9 @@ const fmt = date => isNaN(Date.parse(date)) ? date : new Intl.DateTimeFormat('ja
 }).format(new Date(date));
 let state, route, search = '', filter = '', draft = [], mode = 'off', busy = false;
 let csvUrl;
-let generation = 0, poll = 0, appliedPoll = 0;
+let generation = 0;
+let pendingRefresh;
+let autoRefreshPaused = false;
 const demoAccount = $('demo-store');
 $('demo').hidden = Boolean(googleHost || pagesHost);
 $('pages-connect').hidden = !pagesHost;
@@ -304,12 +306,27 @@ function render() {
   }
 }
 
-async function refresh({quiet = false} = {}) {
+function refresh({quiet = false} = {}) {
   const current = generation;
-  const sequence = ++poll;
-  const data = await call('get');
-  if (current !== generation || sequence < appliedPoll) return;
-  appliedPoll = sequence;
+  if (pendingRefresh?.generation === current) {
+    if (!quiet) pendingRefresh.quiet = false;
+    return pendingRefresh.promise;
+  }
+  const request = {generation:current,quiet};
+  request.promise = (async () => {
+    const data = await call('get');
+    if (generation === current) {
+      autoRefreshPaused = false;
+      applyRefresh(data,request.quiet);
+    }
+  })().finally(() => {
+    if (pendingRefresh === request) pendingRefresh = undefined;
+  });
+  pendingRefresh = request;
+  return request.promise;
+}
+
+function applyRefresh(data,quiet) {
   const sameStore = state?.store.id === data.store.id;
   if (quiet && sameStore && ['product-code','search-code'].includes(document.activeElement?.id)) return;
   const paint = !quiet || !state || JSON.stringify(state) !== JSON.stringify(data);
@@ -344,13 +361,17 @@ async function run(command,input,after,key) {
     : command === 'deleteLocation' ? matchingLocations().findIndex(row => row[0] === input.code) : -1;
   feedback[key] = {position};
   setFeedback(key,'処理中…');
+  const expectedStore = state?.store.id;
+  let refreshAfter = false;
   try {
-    const result = await call(command,{...input,expectedStore:state?.store.id});
+    if (pendingRefresh?.generation === generation) await pendingRefresh.promise.catch(() => {});
+    if (state?.store.id !== expectedStore) throw Error('所属店舗が変更されました。もう一度選び直してください。');
+    const result = await call(command,{...input,expectedStore});
     if (after) after(result);
-    if (command !== 'csv') await refresh();
+    refreshAfter = command !== 'csv' || Boolean(result.deletion);
     if (navigation === current) {
-      setFeedback(key,result.message || 'CSVを生成しました。ダウンロードをタップして保存してください。',Boolean(result.failed?.length));
-      if (['csv','ship','remove','deleteLocation'].includes(command)) render();
+      setFeedback(key,result.message || ('CSVを生成しました。ダウンロードをタップして保存してください。'+(result.deletion ? '\nロケーション：'+result.deletion : '')),Boolean(result.failed?.length));
+      render();
     } else if (command === 'csv') clearPreparedCsv();
   } catch (error) {
     const auth = pagesHost && reconnectable(error);
@@ -362,7 +383,15 @@ async function run(command,input,after,key) {
     busy = false;
     demoAccount.disabled = false;
     drawDraft();
-    if (navigation !== current && connected) refresh().catch(() => {});
+    if (connected && (refreshAfter || navigation !== current)) {
+      refresh().catch(error => {
+        if (pagesHost && reconnectable(error)) needsReconnect = true;
+        if (navigation === current && refreshAfter) {
+          const previous = feedback[key];
+          setFeedback(key,(previous?.text ? previous.text+'\n' : '')+'一覧を更新できませんでした。画面を開き直すと再取得できます。',true,needsReconnect);
+        }
+      });
+    }
   }
 }
 
@@ -386,6 +415,7 @@ document.addEventListener('submit', event => {
   const form = event.target;
   if (!['add-form','location-search'].includes(form.id)) return;
   event.preventDefault();
+  if (busy) return;
   const data = Object.fromEntries(new FormData(form));
   if (form.id === 'add-form') {
     const codes = lines(data.code);
@@ -437,15 +467,15 @@ document.addEventListener('click',event => {
   }
   if (act === 'remove' && row && confirm(row[1]+' を取り消しますか？')) run('remove',{id,version:row[5]},null,'queue:'+id);
   if (act === 'ship' && confirm(id+' を自店舗の発送完了として記録しますか？')) run('ship',{order:id},null,'ship:'+id);
-  if (act === 'delete-location' && confirm(id+' のロケーションを削除しますか？')) run('deleteLocation',{code:id},null,'loc:'+id);
+  if (act === 'delete-location' && confirm(id+' のロケーションを例外対応として削除しますか？')) run('deleteLocation',{code:id},null,'loc:'+id);
   if (act === 'csv') {
     const items = Array.from(selected,([id,version]) => ({id,version}));
     if (!items.length) { setFeedback('csv','対象品番を選択してください',true); return; }
     clearPreparedCsv();
     run('csv',{items},result => {
-      const bytes = pagesHost ? Uint8Array.from(atob(result.base64), char => char.charCodeAt(0)) : inventoryCsv(result.codes);
+      const bytes = result.base64 ? Uint8Array.from(atob(result.base64), char => char.charCodeAt(0)) : inventoryCsv(result.codes);
       csvUrl = URL.createObjectURL(new Blob([bytes],{type:'text/csv;charset=Shift_JIS'}));
-      csvFilename = pagesHost ? result.filename : csvName();
+      csvFilename = result.filename || csvName();
     },'csv');
   }
 });
@@ -474,7 +504,9 @@ demoAccount.onchange = () => {
 };
 addEventListener('hashchange',navigate);
 setInterval(() => {
-  if (state && connected && !busy) refresh({quiet:true}).catch(error => {
+  if (state && connected && !busy && !pendingRefresh && !needsReconnect && !autoRefreshPaused && !document.hidden &&
+      (route === 'shipping' || route === 'home')) refresh({quiet:true}).catch(error => {
+    autoRefreshPaused = true;
     if (pagesHost && reconnectable(error)) needsReconnect = true;
   });
 },8000);
