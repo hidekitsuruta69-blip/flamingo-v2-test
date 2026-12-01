@@ -20,8 +20,9 @@ export function googleBridge() {
     const received = event.data;
     if (!current || !received || received.protocol !== protocol || received.nonce !== current.nonce || !event.source) return;
     if (!current.peer) {
-      if (received.type !== 'ready' || event.source.top !== current.popup ||
+      if (!['ready','connect-error'].includes(received.type) || event.source.top !== current.popup ||
           !/^https:\/\/(?:script\.google\.com|[a-z0-9-]+\.googleusercontent\.com)$/.test(event.origin)) return;
+      if (received.type === 'connect-error') { close(received.error || '店舗へのアクセスを確認できません'); return; }
       current.peer = event.source;
       current.origin = event.origin;
       clearTimeout(current.timer);
@@ -34,13 +35,13 @@ export function googleBridge() {
     current.pending.delete(received.id);
     clearTimeout(request.timer);
     if (received.ok === true) request.resolve(received.result);
-    else request.reject(Error(received.error || 'GASで操作を完了できませんでした'));
+    else request.reject(Error(received.error || '処理を完了できませんでした'));
   });
   return {
     connect(endpoint) {
       const url = new URL(endpoint);
       if (url.origin !== 'https://script.google.com' || !/^\/macros\/s\/[a-z0-9_-]+\/exec$/i.test(url.pathname) ||
-          url.search || url.hash || url.username || url.password) throw Error('新規テスト用GASの /exec URLを入力してください');
+          url.search || url.hash || url.username || url.password) throw Error('テストアプリの接続先が無効です');
       close('Googleへ再接続しています');
       const nonce = randomId();
       url.searchParams.set('mode','pages');
@@ -49,17 +50,17 @@ export function googleBridge() {
       if (!popup) throw Error('Safariで別タブを開けません。ポップアップ設定を確認してください');
       return new Promise((resolve,reject) => {
         active = {nonce,popup,resolve,reject,pending:new Map(),
-          timer:setTimeout(() => close('GASから応答がありません。Google認証後に戻り、もう一度接続してください'),90000)};
+          timer:setTimeout(() => close('接続応答がありません。Google認証後に戻り、もう一度お試しください'),90000)};
       });
     },
     request(command,input) {
       const current = active;
-      if (!current?.peer || current.popup.closed) return Promise.reject(Error('Googleに再接続してください'));
+      if (!current?.peer || current.popup.closed) return Promise.reject(Object.assign(Error('Googleの接続が切れました'),{reconnect:true}));
       const id = randomId();
       return new Promise((resolve,reject) => {
         const timer = setTimeout(() => {
           current.pending.delete(id);
-          reject(Error('GASから応答がありません。通信状況と処理履歴を確認してください'));
+          reject(Error('応答がありません。通信状況と処理履歴を確認してください'));
         },30000);
         current.pending.set(id,{resolve,reject,timer});
         current.peer.postMessage({protocol,type:'request',nonce:current.nonce,id,command,input},current.origin);

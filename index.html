@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="flamingo-pages" content="test">
+<meta name="flamingo-gas" content="https://script.google.com/macros/s/AKfycbxeBzF6lRSGP64iFtt4_Q5bAO8_xZQDITsdNH2_uvM51-HfzMm-zpVBOGRLx2KdV-1H/exec">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FLAMINGO ONLINE 商品管理 Ver.2.0</title>
 <link rel="stylesheet" href="./style.css">
@@ -21,14 +22,9 @@
     <select id="demo-store"><option value="sendai">仙台</option><option value="fukuoka">福岡</option><option value="3rd">3rd</option></select>
   </div>
   <section class="panel" id="pages-connect" hidden>
-    <form id="pages-connect-form">
-      <label for="gas-url">新規テスト用GASの /exec URL</label>
-      <input id="gas-url" type="url" required autocomplete="off" spellcheck="false">
-      <button id="google-connect">Googleで接続</button>
-    </form>
+    <button type="button" id="google-connect">Googleで接続</button>
   </section>
   <p id="message" role="status" hidden></p>
-  <p id="csv-ready" hidden><a class="button" id="csv-download">CSVをダウンロード</a></p>
   <h1 id="title">読み込み中…</h1>
   <section id="camera-panel" class="panel" hidden>
     <div class="actions"><button id="start">開始</button><button id="pause" disabled>一時停止</button>
@@ -40,6 +36,7 @@
     <canvas id="motion" hidden></canvas><canvas id="ocr" hidden></canvas>
     <ul id="scan-list"></ul>
     <button id="save-scan" disabled>読み取り履歴を蓄積</button>
+    <div id="scan-add-status" role="status"></div>
   </section>
   <section id="screen"></section>
 </main>
