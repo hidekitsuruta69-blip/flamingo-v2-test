@@ -1,4 +1,4 @@
-const protocol = 'flamingo-v2-test';
+const protocol = 'flamingo-v2-auth';
 const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2,'0')).join('');
 
 export function googleBridge() {
@@ -9,7 +9,7 @@ export function googleBridge() {
     active = undefined;
     clearTimeout(current.timer);
     current.popup.close();
-    if (!current.peer) current.reject(Error(reason));
+    if (!current.ready) current.reject(Error(reason));
     for (const request of current.pending.values()) {
       clearTimeout(request.timer);
       request.reject(Error(reason));
@@ -20,16 +20,28 @@ export function googleBridge() {
     const received = event.data;
     if (!current || !received || received.protocol !== protocol || received.nonce !== current.nonce || !event.source) return;
     if (!current.peer) {
-      if (!['ready','connect-error'].includes(received.type) || event.source.top !== current.popup ||
+      if (received.type !== 'bridge-open' || event.source.top !== current.popup ||
           !/^https:\/\/(?:script\.google\.com|[a-z0-9-]+\.googleusercontent\.com)$/.test(event.origin)) return;
-      if (received.type === 'connect-error') { close(received.error || '店舗へのアクセスを確認できません'); return; }
       current.peer = event.source;
       current.origin = event.origin;
+      try {
+        current.peer.postMessage({protocol,nonce:current.nonce,type:'sign-in',credentials:current.credentials},current.origin);
+        current.credentials = undefined;
+      } catch {
+        close('Google認証が必要です。Googleで接続し直してください');
+      }
+      return;
+    }
+    if (event.source !== current.peer || event.origin !== current.origin) return;
+    if (!current.ready) {
+      if (received.type === 'connect-error') { close(received.error || '店舗へのアクセスを確認できません'); return; }
+      if (received.type !== 'ready') return;
+      current.ready = true;
       clearTimeout(current.timer);
       current.resolve();
       return;
     }
-    if (event.source !== current.peer || event.origin !== current.origin || received.type !== 'result') return;
+    if (received.type !== 'result') return;
     const request = current.pending.get(received.id);
     if (!request) return;
     current.pending.delete(received.id);
@@ -38,7 +50,7 @@ export function googleBridge() {
     else request.reject(Error(received.error || '処理を完了できませんでした'));
   });
   return {
-    connect(endpoint) {
+    connect(endpoint,credentials) {
       const url = new URL(endpoint);
       if (url.origin !== 'https://script.google.com' || !/^\/macros\/s\/[a-z0-9_-]+\/exec$/i.test(url.pathname) ||
           url.search || url.hash || url.username || url.password) throw Error('テストアプリの接続先が無効です');
@@ -49,13 +61,13 @@ export function googleBridge() {
       const popup = window.open(url.href,'_blank');
       if (!popup) throw Error('Safariで別タブを開けません。ポップアップ設定を確認してください');
       return new Promise((resolve,reject) => {
-        active = {nonce,popup,resolve,reject,pending:new Map(),
+        active = {nonce,popup,resolve,reject,credentials,pending:new Map(),
           timer:setTimeout(() => close('接続応答がありません。Google認証後に戻り、もう一度お試しください'),90000)};
       });
     },
     request(command,input) {
       const current = active;
-      if (!current?.peer || current.popup.closed) return Promise.reject(Object.assign(Error('Googleの接続が切れました'),{reconnect:true}));
+      if (!current?.ready || current.popup.closed) return Promise.reject(Object.assign(Error('Googleの接続が切れました'),{reconnect:true}));
       const id = randomId();
       return new Promise((resolve,reject) => {
         const timer = setTimeout(() => {

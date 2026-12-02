@@ -1,4 +1,5 @@
-import {googleBridge} from './pages-bridge.js';
+import {googleBridge} from './pages-bridge.js?v=20261202-auth';
+import {startGoogleSignIn,takeGoogleCallback} from './google-oauth.js';
 import {createCamera} from './camera.js';
 import {extractItemCode} from './ocr-code.js';
 import {inventoryCsv,csvName} from './csv.js';
@@ -12,6 +13,7 @@ const normal = value => String(value).trim().toLowerCase().replace(/\s+/g,'');
 const googleHost = typeof google !== 'undefined' && google.script?.run;
 const pagesHost = Boolean(document.querySelector('meta[name="flamingo-pages"]'));
 const bridge = pagesHost ? googleBridge() : null;
+let googleCallback = pagesHost ? takeGoogleCallback() : null;
 let connected = !pagesHost;
 const selected = new Map();
 const fmt = date => isNaN(Date.parse(date)) ? date : new Intl.DateTimeFormat('ja-JP',{
@@ -48,7 +50,18 @@ async function connect() {
     try { previous = localStorage.getItem('flamingo-test-gas') || ''; } catch {}
     const endpoint = configured || previous;
     if (!endpoint) throw Error('接続先が設定されていません。管理担当者に確認してください');
-    await bridge.connect(endpoint);
+    const credentials = googleCallback?.credentials;
+    if (!credentials) {
+      const client = document.querySelector('meta[name="flamingo-oauth-client"]')?.content;
+      const redirect = document.querySelector('meta[name="flamingo-oauth-redirect"]')?.content;
+      await startGoogleSignIn(client,redirect);
+      return;
+    }
+    googleCallback = null;
+    button.textContent = 'Googleで接続';
+    state = null;
+    render();
+    await bridge.connect(endpoint,credentials);
     connected = true;
     await refresh();
     needsReconnect = false;
@@ -60,6 +73,8 @@ async function connect() {
     render();
   } catch (error) {
     connected = false;
+    bridge?.close('Googleに再接続してください');
+    $('pages-connect').hidden = false;
     message(error.message,true);
   } finally {
     button.disabled = false;
@@ -69,8 +84,7 @@ if (pagesHost) $('google-connect').onclick = connect;
 
 async function call(command,input = {}) {
   if (bridge) return bridge.request(command,input);
-  if (googleHost) return new Promise((resolve,reject) => google.script.run
-    .withSuccessHandler(resolve).withFailureHandler(reject).storeCall(command,input));
+  if (googleHost) throw Error('GitHub Pagesの店舗アプリから接続してください');
   const res = await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({demo:demoAccount.value,command,input})});
   const result = await res.json();
@@ -599,3 +613,11 @@ setInterval(() => {
   });
 },8000);
 navigate();
+if (pagesHost) {
+  if (googleCallback?.credentials) {
+    $('google-connect').textContent = '店舗アプリに接続';
+    message('Google認証が完了しました。「店舗アプリに接続」をタップしてください。');
+  } else if (googleCallback?.error) {
+    message(googleCallback.error,true);
+  }
+}
