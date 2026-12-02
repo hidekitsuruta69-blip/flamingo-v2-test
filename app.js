@@ -1,4 +1,4 @@
-import {googleBridge} from './pages-bridge.js?v=20261201-r2';
+import {googleBridge} from './pages-bridge.js';
 import {createCamera} from './camera.js';
 import {extractItemCode} from './ocr-code.js';
 import {inventoryCsv,csvName} from './csv.js';
@@ -192,13 +192,15 @@ function feedbackHtml(key) {
   const value = feedback[key];
   if (!value) return '';
   return '<p class="operation-result '+(value.error ? 'operation-error' : '')+'">'+escapeHtml(value.text)+'</p>'+
+    (value.link && /^https:\/\/drive\.google\.com\/drive\/folders\/[\w-]+$/.test(value.link)
+      ? '<p><a href="'+escapeHtml(value.link)+'" target="_blank" rel="noopener noreferrer">保存先フォルダを開く</a></p>' : '')+
     (value.reconnect ? action('Googleに再接続','reconnect') : '');
 }
 function slot(key) {
   return '<div data-feedback="'+escapeHtml(key)+'" role="status">'+feedbackHtml(key)+'</div>';
 }
-function setFeedback(key,text,error = false,reconnect = false) {
-  feedback[key] = {...feedback[key],text,error,reconnect};
+function setFeedback(key,text,error = false,reconnect = false,link) {
+  feedback[key] = {...feedback[key],text,error,reconnect,link};
   document.querySelectorAll('[data-feedback]').forEach(node => {
     if (node.dataset.feedback === key) node.innerHTML = feedbackHtml(key);
   });
@@ -284,15 +286,15 @@ function render() {
       '<textarea id="product-code" name="code" rows="5" required autocapitalize="none" spellcheck="false">'+escapeHtml(manualText)+'</textarea>'+
       '<p id="product-count">'+lines(manualText).length+'件</p><button>リストに一括追加</button>'+slot('manual-add')+'</form>') : '')+
       panel('<h2>在庫変更リスト（'+state.queue.length+'件）</h2><div class="actions">'+action('全選択','all')+action('選択解除','none')+
-       '<button data-act="csv">選択分のCSV<span id="csv-count">（'+selected.size+'件）</span></button>'+
+       '<button data-act="csv">CSV生成・Drive保存<span id="csv-count">（'+selected.size+'件）</span></button>'+
       action('選択分を削除','remove-selected')+'</div>' +slot('csv')+
-      '<p id="csv-ready" '+(csvUrl ? '' : 'hidden')+'><a class="button" id="csv-download" href="'+escapeHtml(csvUrl || '')+
-      '" download="'+escapeHtml(csvFilename)+'">CSVをダウンロード</a></p><p class="muted">CSVはfutureshop管理画面で手動アップロードします。生成後は対象品番を一覧から削除します。処理履歴から再ダウンロードできます。</p>'+
+      '<p class="muted">CSVは店舗のDriveに保存されます。futureshopにはPCから手動でアップロードしてください。</p>'+
       (state.queue.length ? state.queue.map(row => '<div class="row-between"><label class="inline">'+
         '<input type="checkbox" data-select="'+escapeHtml(row[0])+'" '+(selected.has(row[0]) ? 'checked' : '')+'>'+
         '<code>'+escapeHtml(row[1])+'</code> '+escapeHtml(row[2])+'</label>'+
-        '<div class="actions">'+action('修正','edit',row[0])+action('削除','remove',row[0])+'</div>'+
-        (row[6] ? '<p class="comment">'+escapeHtml(row[6])+'</p>' : '')+slot('queue:'+row[0])+'</div>').join('') : '<p>蓄積された品番はありません。</p>')+
+        (row[3] === 'Drive保存待ち' ? '<p class="comment">Drive保存待ち。同じグループを選択して再試行してください。</p>' :
+          '<div class="actions">'+action('修正','edit',row[0])+action('削除','remove',row[0])+'</div>'+
+          (row[6] ? '<p class="comment">'+escapeHtml(row[6])+'</p>' : ''))+slot('queue:'+row[0])+'</div>').join('') : '<p>蓄積された品番はありません。</p>')+
       Object.keys(feedback).filter(key => key.startsWith('queue:') && !state.queue.some(row => 'queue:'+row[0] === key))
         .map(slot).join(''));
   }
@@ -407,10 +409,16 @@ async function run(command,input,after,key) {
     if (after) after(result);
     refreshAfter = command !== 'downloadCsv';
     if (navigation === current) {
-      setFeedback(key,result.message || ('CSVを生成しました。ダウンロードをタップして保存してください。'+(result.deletion ? '\nロケーション：'+result.deletion : '')),Boolean(result.failed?.length));
+      const status = command === 'saveCsv'
+        ? ['CSVの保存が完了しました。','保存先店舗：'+result.storeName,'ファイル名：'+result.filename,
+          '保存件数：'+result.count+'件','futureshopへのアップロードは未実施です。',
+          result.deletion ? 'ロケーション：'+result.deletion : ''].filter(Boolean).join('\n')
+        : result.message || 'ファイルを取得しました。ダウンロードできます。';
+      setFeedback(key,status,Boolean(result.failed?.length),false,result.folderUrl);
       render();
     } else if (command === 'csv' || command === 'downloadCsv') clearPreparedCsv();
   } catch (error) {
+    if (command === 'saveCsv') refreshAfter = true;
     const auth = pagesHost && reconnectable(error);
     if (auth) needsReconnect = true;
     if (navigation === current) setFeedback(key,auth ? 'Googleに再接続してから、もう一度操作してください。' :
@@ -425,7 +433,7 @@ async function run(command,input,after,key) {
         if (pagesHost && reconnectable(error)) needsReconnect = true;
         if (navigation === current && refreshAfter) {
           const previous = feedback[key];
-          setFeedback(key,(previous?.text ? previous.text+'\n' : '')+'一覧を更新できませんでした。画面を開き直すと再取得できます。',true,needsReconnect);
+          setFeedback(key,(previous?.text ? previous.text+'\n' : '')+'一覧を更新できませんでした。画面を開き直すと再取得できます。',true,needsReconnect,previous?.link);
         }
       });
     }
@@ -487,9 +495,20 @@ document.addEventListener('change',event => {
   if (node.id === 'location-choice' && locationEdit) { locationEdit.choice = node.value; render(); return; }
   if (node.dataset.select) {
     const row = state.queue.find(item => item[0] === node.dataset.select);
-    if (node.checked && row) selected.set(row[0],row[5]);
-    else selected.delete(node.dataset.select);
-    $('csv-count').textContent = '（'+selected.size+'件）';
+    if (row?.[3] === 'Drive保存待ち') {
+      const group = state.queue.filter(other => other[3] === row[3] && other[6] === row[6]);
+      if (node.checked) {
+        selected.clear();
+        for (const entry of group) selected.set(entry[0],entry[5]);
+      } else for (const entry of group) selected.delete(entry[0]);
+      render();
+      return;
+    }
+    if (node.checked && row) {
+      for (const entry of state.queue) if (entry[3] === 'Drive保存待ち') selected.delete(entry[0]);
+      selected.set(row[0],row[5]);
+    } else selected.delete(node.dataset.select);
+    render();
   }
 });
 document.addEventListener('click',event => {
@@ -510,7 +529,11 @@ document.addEventListener('click',event => {
   if (act === 'scan-remove') { const [removed] = draft.splice(Number(id),1); drawDraft(); camera.afterEdit(removed); }
   if (act === 'all' || act === 'none') {
     selected.clear();
-    if (act === 'all') for (const row of state.queue) selected.set(row[0],row[5]);
+    if (act === 'all') {
+      const fresh = state.queue.filter(row => row[3] !== 'Drive保存待ち');
+      const batch = fresh.length ? fresh : state.queue.filter(row => row[6] === state.queue[0]?.[6]);
+      for (const row of batch) selected.set(row[0],row[5]);
+    }
     render();
   }
   if (act === 'edit' && row) {
@@ -535,8 +558,7 @@ document.addEventListener('click',event => {
     if (!items.length) { setFeedback('csv','対象品番を選択してください',true); return; }
     if (act === 'remove-selected' && !confirm(items.length+'件を在庫変更リストから削除しますか？')) return;
     if (act === 'csv') clearPreparedCsv();
-    run(act === 'csv' ? 'csv' : 'removeSelected',{items},result => {
-      if (act === 'csv') prepareDownload(result);
+    run(act === 'csv' ? 'saveCsv' : 'removeSelected',{items},() => {
       const removed = new Set(items.map(item => item.id));
       state.queue = state.queue.filter(row => !removed.has(row[0]));
       for (const {id} of items) selected.delete(id);
