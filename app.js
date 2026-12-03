@@ -1,6 +1,6 @@
 import {googleBridge} from './pages-bridge.js?v=20261203-authbridge';
 import {startGoogleSignIn,takeGoogleCallback} from './google-oauth.js?v=20261203-authbridge';
-import {createCamera} from './camera.js?v=20261203-scan';
+import {createCamera} from './camera.js?v=20261203-scan-stable';
 import {extractItemCode} from './ocr-code.js';
 import {inventoryCsv,csvName} from './csv.js';
 
@@ -115,6 +115,20 @@ function extractForStore(text) {
       const matched = candidates.filter(code => registered.has(code));
       if (matched.length === 1) return matched[0];
     } catch { /* Master pattern errors leave registered-code matching available. */ }
+  }
+  // Recover a missing or misread leading f only when both Fukuoka tag lines are present.
+  if (state.store.id === 'fukuoka' && pattern) {
+    const lines = text.toLowerCase().split(/\r?\n/).map(line => line.replace(/\s+/g,'')).filter(Boolean);
+    const dateLine = /^(?:[1il])?(\d{8})$/.exec(lines[0] || '');
+    if (lines.length === 2 && dateLine && /^f\d{3}$/.test(lines[1])) {
+      const digits = dateLine[1];
+      const date = new Date(digits.slice(0,4)+'-'+digits.slice(4,6)+'-'+digits.slice(6,8)+'T00:00:00Z');
+      const repaired = 'f'+digits+lines[1];
+      try {
+        if (!isNaN(date) && date.toISOString().slice(0,10).replace(/-/g,'') === digits &&
+            new RegExp('^(?:'+pattern+')$','i').test(repaired)) return repaired;
+      } catch { /* A malformed store pattern cannot authorize a repair. */ }
+    }
   }
   const candidates = [...registered].filter(code => /^[a-z0-9]{6,}$/.test(code));
   const exact = candidates.filter(code => compact.includes(code));

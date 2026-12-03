@@ -4,9 +4,10 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
   let stream, worker, loading, motionTimer, soundContext;
   let opening = false, started = false, skipCode = '';
   let generation = 0, scanning = false, paused = false, ocrBusy = false;
-  let lastMotion, stableSince = 0, motionVersion = 0, armed = true;
+  let lastMotion, motionAnchor, movingSamples = 0, stableSince = 0;
+  let motionVersion = 0, armed = true, retryAt = 0;
 
-  let previewAspect;
+  let previewAspect, previousGeometry;
   function alignPreview() {
     const iw = video.videoWidth, ih = video.videoHeight;
     if (!iw || !ih) return;
@@ -17,18 +18,22 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
     }
 
     // The same centered source rectangle is projected onto the contained video and sent to OCR.
-    const cropH = Math.floor(Math.min(iw * .78 / 2,ih * .86));
+    const cropH = Math.floor(Math.min(iw * .68 / 1.5,ih * .84) / 2) * 2;
     if (!cropH) return;
-    const cropW = cropH * 2;
-    const cropX = Math.floor((iw - cropW) / 2);
-    const cropY = Math.floor((ih - cropH) / 2);
+    const cropW = cropH * 1.5;
+    const cropX = (iw - cropW) / 2;
+    const cropY = (ih - cropH) / 2;
     const {width,height} = video.getBoundingClientRect();
     const scale = Math.min(width / iw,height / ih);
     if (!scale) return;
-    preview.style.setProperty('--reticle-left',((width - iw * scale) / 2 + cropX * scale)+'px');
-    preview.style.setProperty('--reticle-top',((height - ih * scale) / 2 + cropY * scale)+'px');
-    preview.style.setProperty('--reticle-width',cropW * scale+'px');
-    preview.style.setProperty('--reticle-height',cropH * scale+'px');
+    const geometry = [width,height,iw,ih];
+    if (!previousGeometry || geometry.some((value,i) => value !== previousGeometry[i])) {
+      previousGeometry = geometry;
+      preview.style.setProperty('--reticle-left',((width - iw * scale) / 2 + cropX * scale)+'px');
+      preview.style.setProperty('--reticle-top',((height - ih * scale) / 2 + cropY * scale)+'px');
+      preview.style.setProperty('--reticle-width',cropW * scale+'px');
+      preview.style.setProperty('--reticle-height',cropH * scale+'px');
+    }
     return {cropX,cropY,cropW,cropH};
   }
   video.addEventListener('loadedmetadata',alignPreview);
@@ -61,8 +66,8 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
   }
 
   function resetDetection() {
-    lastMotion = null;
-    stableSince = 0;
+    lastMotion = motionAnchor = null;
+    stableSince = movingSamples = retryAt = 0;
     motionVersion++;
   }
 
@@ -76,6 +81,7 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
     stream = null;
     video.srcObject = null;
     preview.style.removeProperty('--reticle-width');
+    previousGeometry = null;
     onMode('off');
   }
 
@@ -173,7 +179,7 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
       paused = false;
       resetDetection();
       onMode('running');
-      status('枠内に品番を合わせ、約0.3秒静止してください');
+      status('タグの上下2段を枠内に合わせてください');
       motionTimer = setInterval(checkMotion, 180);
     } catch (error) {
       opening = false;
@@ -219,17 +225,51 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
   }
 
   function beep(){try{if(!soundContext)soundContext=new (window.AudioContext||window.webkitAudioContext)();soundContext.resume();const osc=soundContext.createOscillator(),gain=soundContext.createGain();osc.type='sine';osc.frequency.value=960;gain.gain.setValueAtTime(.12,soundContext.currentTime);gain.gain.exponentialRampToValueAtTime(.001,soundContext.currentTime+.12);osc.connect(gain);gain.connect(soundContext.destination);osc.start();osc.stop(soundContext.currentTime+.13);}catch(e){}if(navigator.vibrate)navigator.vibrate(80);}
-  function checkMotion(){
-    if(!scanning||paused||video.readyState<2)return;
-    const w=64,h=48;motionCanvas.width=w;motionCanvas.height=h;const ctx=motionCanvas.getContext('2d',{willReadFrequently:true});
-    ctx.drawImage(video,0,0,w,h);const rgba=ctx.getImageData(0,0,w,h).data;const now=new Uint8Array(w*h);
-    for(let i=0;i<now.length;i++)now[i]=(rgba[i*4]*3+rgba[i*4+1]*6+rgba[i*4+2])/10;
-    let diff=0;if(lastMotion){for(let i=0;i<now.length;i+=3)diff+=Math.abs(now[i]-lastMotion[i]);diff/=Math.ceil(now.length/3);}lastMotion=now;
-    const moving=diff>16; // 手ぶれ・照明変動を含むため実機で調整する閾値
-    if(moving){skipCode='';stableSince=0;motionVersion++;if(!armed){armed=true;status('次の品番を読み取り待機中');}return;}
-    if(!armed)return;
-    if(!stableSince){stableSince=Date.now();return;}
-    if(Date.now()-stableSince>=300&&!ocrBusy)recognizeFrame();
+  function motionDifference(current, previous) {
+    if (!previous) return 0;
+    let brightness = 0;
+    for (let i = 0; i < current.length; i++) brightness += current[i] - previous[i];
+    brightness /= current.length;
+    let difference = 0;
+    for (let i = 0; i < current.length; i++) difference += Math.abs(current[i] - previous[i] - brightness);
+    return difference / current.length;
+  }
+
+  function checkMotion() {
+    if (!scanning || paused || video.readyState < 2) return;
+    const region = alignPreview();
+    if (!region) return;
+    const {cropX,cropY,cropW,cropH} = region;
+    const w = 48, h = 32;
+    if (motionCanvas.width !== w || motionCanvas.height !== h) {
+      motionCanvas.width = w;
+      motionCanvas.height = h;
+    }
+    const ctx = motionCanvas.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(video,cropX,cropY,cropW,cropH,0,0,w,h);
+    const rgba = ctx.getImageData(0,0,w,h).data;
+    const sample = new Uint8Array(w*h);
+    for (let i = 0; i < sample.length; i++) sample[i] = (rgba[i*4]*3 + rgba[i*4+1]*6 + rgba[i*4+2])/10;
+
+    const frameChange = motionDifference(sample,lastMotion);
+    lastMotion = sample;
+    const moving = frameChange >= 12 || (!armed && motionDifference(sample,motionAnchor) >= 20);
+    movingSamples = moving ? movingSamples + 1 : 0;
+    if (movingSamples >= 2) {
+      stableSince = 0;
+      if (!armed) {
+        skipCode = '';
+        armed = true;
+        status('次のタグを枠内に合わせてください');
+      }
+    }
+    if (!armed || ocrBusy || moving) return;
+    const now = Date.now();
+    if (!stableSince) stableSince = now;
+    if (now - stableSince >= 250 && now >= retryAt) {
+      motionAnchor = sample;
+      recognizeFrame();
+    }
   }
   function captureCrop() {
     return withTimeout(new Promise((resolve,reject)=>{
@@ -250,20 +290,13 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
     const version = motionVersion;
     const current = () => scanning && !paused && version === motionVersion && armed;
     try {
-      status('品番を認識中…');
       const frame = await captureCrop();
-      const r1 = await recognizeImage(frame);
+      const recognition = await recognizeImage(frame);
       if (!current()) return;
-      let code = extract(r1.data.text || '');
+      const code = extract(recognition.data.text || '');
+      if (code && code === skipCode) { armed = false; return; }
       if (!code) {
-        const nextFrame = await captureCrop();
-        const r2 = await recognizeImage(nextFrame);
-        code = extract((r1.data.text || '') + '\n' + (r2.data.text || ''));
-      }
-      if (!current()) return;
-      if (code && code === skipCode) { armed = false; status('次のタグへ移動してください'); return; }
-      if (!code) {
-        status('認識待機中：品番を枠内で静止');
+        retryAt = Date.now() + 400;
         return;
       }
       armed = false;
