@@ -2,22 +2,39 @@ import {extractItemCode} from './ocr-code.js';
 
 export function createCamera({video, motionCanvas, ocrCanvas, status, accept, onError, onMode, extract = extractItemCode, assetBase, loadAssets, preview = video.parentElement}) {
   let stream, worker, loading, motionTimer, soundContext;
-  let opening = false, started = false, skipCode = '', crop = [.60,.36];
+  let opening = false, started = false, skipCode = '';
   let generation = 0, scanning = false, paused = false, ocrBusy = false;
   let lastMotion, stableSince = 0, motionVersion = 0, armed = true;
 
+  let previewAspect;
   function alignPreview() {
     const iw = video.videoWidth, ih = video.videoHeight;
     if (!iw || !ih) return;
-    preview.style.setProperty('--preview-aspect',String(iw/ih * (iw >= ih ? .82 : 1)));
-    const width = preview.clientWidth, height = preview.clientHeight;
-    const scale = Math.max(width/iw,height/ih);
-    preview.style.setProperty('--reticle-width',iw*scale*crop[0]+'px');
-    preview.style.setProperty('--reticle-height',ih*scale*crop[1]+'px');
+    const aspect = iw / ih;
+    if (aspect !== previewAspect) {
+      previewAspect = aspect;
+      preview.style.setProperty('--preview-aspect',String(aspect));
+    }
+
+    // The same centered source rectangle is projected onto the contained video and sent to OCR.
+    const cropH = Math.floor(Math.min(iw * .78 / 2,ih * .86));
+    if (!cropH) return;
+    const cropW = cropH * 2;
+    const cropX = Math.floor((iw - cropW) / 2);
+    const cropY = Math.floor((ih - cropH) / 2);
+    const {width,height} = video.getBoundingClientRect();
+    const scale = Math.min(width / iw,height / ih);
+    if (!scale) return;
+    preview.style.setProperty('--reticle-left',((width - iw * scale) / 2 + cropX * scale)+'px');
+    preview.style.setProperty('--reticle-top',((height - ih * scale) / 2 + cropY * scale)+'px');
+    preview.style.setProperty('--reticle-width',cropW * scale+'px');
+    preview.style.setProperty('--reticle-height',cropH * scale+'px');
+    return {cropX,cropY,cropW,cropH};
   }
   video.addEventListener('loadedmetadata',alignPreview);
   video.addEventListener('resize',alignPreview);
   window.addEventListener('resize',alignPreview);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(alignPreview).observe(preview);
 
   async function withTimeout(promise,ms,message) {
     let timer;
@@ -58,6 +75,7 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
     if (stream) stream.getTracks().forEach(track => track.stop());
     stream = null;
     video.srcObject = null;
+    preview.style.removeProperty('--reticle-width');
     onMode('off');
   }
 
@@ -213,12 +231,11 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
     if(!stableSince){stableSince=Date.now();return;}
     if(Date.now()-stableSince>=300&&!ocrBusy)recognizeFrame();
   }
-  function captureCrop(widthRatio,heightRatio){
-    crop = [widthRatio,heightRatio];
-    alignPreview();
+  function captureCrop() {
     return withTimeout(new Promise((resolve,reject)=>{
-      const iw=video.videoWidth,ih=video.videoHeight;if(!iw||!ih){reject(new Error('カメラ映像がありません'));return;}
-      const cropW=iw*widthRatio,cropH=ih*heightRatio,cropX=(iw-cropW)/2,cropY=(ih-cropH)/2;
+      const region = alignPreview();
+      if (!region) { reject(new Error('カメラ映像がありません')); return; }
+      const {cropX,cropY,cropW,cropH} = region;
       const TARGET_WIDTH=1800,scale=TARGET_WIDTH/cropW; // 元の画像サイズ（1800px）に戻す
       ocrCanvas.width=TARGET_WIDTH;ocrCanvas.height=Math.round(cropH*scale);
       const ctx=ocrCanvas.getContext('2d');ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
@@ -234,13 +251,13 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
     const current = () => scanning && !paused && version === motionVersion && armed;
     try {
       status('品番を認識中…');
-      const tight = await captureCrop(.60, .36);
-      const r1 = await recognizeImage(tight);
+      const frame = await captureCrop();
+      const r1 = await recognizeImage(frame);
       if (!current()) return;
       let code = extract(r1.data.text || '');
       if (!code) {
-        const wide = await captureCrop(.78, .58);
-        const r2 = await recognizeImage(wide);
+        const nextFrame = await captureCrop();
+        const r2 = await recognizeImage(nextFrame);
         code = extract((r1.data.text || '') + '\n' + (r2.data.text || ''));
       }
       if (!current()) return;
@@ -260,8 +277,6 @@ export function createCamera({video, motionCanvas, ocrCanvas, status, accept, on
         onError('OCRエラー：' + error.message);
       }
     } finally {
-      crop = [.60,.36];
-      alignPreview();
       ocrBusy = false;
     }
   }

@@ -1,6 +1,6 @@
 import {googleBridge} from './pages-bridge.js?v=20261203-authbridge';
 import {startGoogleSignIn,takeGoogleCallback} from './google-oauth.js?v=20261203-authbridge';
-import {createCamera} from './camera.js';
+import {createCamera} from './camera.js?v=20261203-scan';
 import {extractItemCode} from './ocr-code.js';
 import {inventoryCsv,csvName} from './csv.js';
 
