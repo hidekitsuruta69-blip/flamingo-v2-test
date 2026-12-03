@@ -13,7 +13,7 @@ export async function startGoogleSignIn(client, redirect) {
   const state = random();
   const verifier = random();
   const challenge = toBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
-  sessionStorage.setItem(storageKey,JSON.stringify({state,verifier,expires:Date.now()+10*60*1000}));
+  sessionStorage.setItem(storageKey,JSON.stringify({state,verifier,client,redirect,expires:Date.now()+10*60*1000}));
   const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   url.search = new URLSearchParams({client_id:client,redirect_uri:redirect,response_type:'code',
     scope:'openid email',state,code_challenge:challenge,code_challenge_method:'S256',prompt:'select_account'});
@@ -37,5 +37,5 @@ export function takeGoogleCallback() {
       params.has('error') || !params.get('code')) {
     return {error:'Google認証を完了できませんでした。「Googleで接続」からやり直してください。'};
   }
-  return {credentials:{code:params.get('code'),verifier:saved.verifier}};
+  return {credentials:{code:params.get('code'),verifier:saved.verifier,client:saved.client,redirect:saved.redirect}};
 }

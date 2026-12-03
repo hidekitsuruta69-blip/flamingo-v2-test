@@ -1,5 +1,5 @@
-import {googleBridge} from './pages-bridge.js?v=20261202-auth';
-import {startGoogleSignIn,takeGoogleCallback} from './google-oauth.js';
+import {googleBridge} from './pages-bridge.js?v=20261203-authbridge';
+import {startGoogleSignIn,takeGoogleCallback} from './google-oauth.js?v=20261203-authbridge';
 import {createCamera} from './camera.js';
 import {extractItemCode} from './ocr-code.js';
 import {inventoryCsv,csvName} from './csv.js';
@@ -36,7 +36,7 @@ const locationChoices = ['メンズ','レディース','ストック','天井Ｄ
 let feedback = {};
 let navigation = 0;
 let needsReconnect = false;
-const reconnectable = error => error.reconnect || /ログインしているアカウント|認証が必要|ログインが必要|not authenticated|login required|authorization is required/i.test(error.message || '');
+const reconnectable = error => error.reconnect || /AUTH_SESSION_(?:INVALID|EXPIRED)|ログインしているアカウント|認証が必要|ログインが必要|not authenticated|login required|authorization is required/i.test(error.message || '');
 
 async function connect() {
   const button = $('google-connect');
@@ -54,6 +54,7 @@ async function connect() {
     if (!credentials) {
       const client = document.querySelector('meta[name="flamingo-oauth-client"]')?.content;
       const redirect = document.querySelector('meta[name="flamingo-oauth-redirect"]')?.content;
+      message('Googleの認証画面へ移動します。');
       await startGoogleSignIn(client,redirect);
       return;
     }
@@ -61,6 +62,7 @@ async function connect() {
     button.textContent = 'Googleで接続';
     state = null;
     render();
+    message('GAS接続タブで店舗アクセスを確認しています。');
     await bridge.connect(endpoint,credentials);
     connected = true;
     await refresh();
@@ -619,5 +621,7 @@ if (pagesHost) {
     message('Google認証が完了しました。「店舗アプリに接続」をタップしてください。');
   } else if (googleCallback?.error) {
     message(googleCallback.error,true);
+  } else {
+    message('店舗アプリを利用するには「Googleで接続」をタップしてください。');
   }
 }
